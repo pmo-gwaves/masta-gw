@@ -1,0 +1,8 @@
+numpy
+scipy
+astropy
+astropy-healpix
+sep
+matplotlib
+requests
+gcn-kafka>=0.3,<1

@@ -1,0 +1,8 @@
+{
+  "url": "https://emfollow.docs.ligo.org/userguide/_static/MS181101ab-preliminary.json",
+  "sha256": "3349052c93d3089e5a1ae610f05c20b6fbfc9dbf053eb4324ad3eb0362980be0",
+  "verified_utc": "2026-10-17T06:45:39.409316+00:00",
+  "download_command": "curl --fail --location --max-time 30 https://emfollow.docs.ligo.org/userguide/_static/MS181101ab-preliminary.json -o data/igwn_notice_examples/MS181101ab-preliminary.json",
+  "execution": "Local MacBook; approved network access after sandbox DNS failure",
+  "exit_code": 0
+}
