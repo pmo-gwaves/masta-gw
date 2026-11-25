@@ -14,8 +14,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 from astropy.io import fits
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from watch_masta_gw import parse_notice, main
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
+from watch_masta_gw import parse_notice_bytes, main
 
 
 class HandoffTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class HandoffTests(unittest.TestCase):
                            event=dict(time='2026-06-29T15:06:58Z', search='AllSky', skymap=base64.b64encode(self.skymap).decode()))
 
     def receive(self, notice=None):
-        return parse_notice(json.dumps(notice or self.notice).encode(), self.root)
+        return parse_notice_bytes(json.dumps(notice or self.notice).encode(), self.root)
 
     def test_same_inputs_keep_request_id_and_map_mtime(self):
         path = self.receive()
@@ -45,7 +45,10 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(before['request_id'], after['request_id'])
         self.assertEqual(sky.stat().st_mtime_ns, modified)
         self.assertEqual(sky.read_bytes(), self.skymap)
-        self.assertEqual(after['notice_time'], second['time_created'])
+        self.assertEqual(set(after), {'event_id', 'simulated', 'status', 'skymap_file',
+                                      'trigger_utc', 'skymap_sha256', 'request_id'})
+        saved_notice = json.loads((path.parent/'notice.json').read_text())
+        self.assertEqual(saved_notice['time_created'], second['time_created'])
         self.assertFalse((path.parent/'followup.json').exists())
         self.assertFalse((path.parent/'analysis').exists())
 
@@ -84,16 +87,16 @@ class HandoffTests(unittest.TestCase):
     def test_mock_requires_opt_in(self):
         notice = dict(self.notice, superevent_id='MS260629a')
         raw = json.dumps(notice).encode()
-        self.assertIsNone(parse_notice(raw, self.root))
-        self.assertTrue(parse_notice(raw, self.root, allow_mock=True).exists())
+        self.assertIsNone(parse_notice_bytes(raw, self.root))
+        self.assertTrue(parse_notice_bytes(raw, self.root, allow_mock=True).exists())
 
     def test_replay_needs_no_kafka_or_credentials(self):
         path = self.root/'notice.json'
-        path.write_text(json.dumps(self.notice))
-        with patch.object(sys, 'argv', ['watch', '--output-dir', str(self.root), '--replay', str(path)]), \
+        path.write_text(json.dumps(dict(self.notice, superevent_id='MS260629a')))
+        with patch.object(sys, 'argv', ['watch', 'replay', '--output-dir', str(self.root), '--local-json-file', str(path)]), \
                 patch.dict(sys.modules, gcn_kafka=None), patch.dict(os.environ, {}, clear=True):
             main()
-        self.assertTrue((self.root/'S260629a/request.json').exists())
+        self.assertTrue((self.root/'MS260629a/request.json').exists())
 
     def test_kafka_saves_handoff_before_commit(self):
         message = Mock()
@@ -103,7 +106,7 @@ class HandoffTests(unittest.TestCase):
         consumer.consume.side_effect = [[message], KeyboardInterrupt]
         consumer.commit.side_effect = lambda **kwargs: self.assertTrue((self.root/'S260629a/skymap.fits').exists())
         factory = Mock(return_value=consumer)
-        with patch.object(sys, 'argv', ['watch', '--output-dir', str(self.root)]), \
+        with patch.object(sys, 'argv', ['watch', 'live', '--output-dir', str(self.root)]), \
                 patch.dict(sys.modules, gcn_kafka=types.SimpleNamespace(Consumer=factory)), \
                 patch.dict(os.environ, GCN_CLIENT_ID='test', GCN_CLIENT_SECRET='test'):
             main()

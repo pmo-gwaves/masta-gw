@@ -6,17 +6,17 @@
 ## 本地回放
 
 ```bash
-python scripts/watch_masta_gw.py --output-dir ./gw \
-  --replay data/igwn_notice_examples/MS181101ab-preliminary.json --allow-mock
+../../.venv/bin/python src/watch_masta_gw.py replay --output-dir outputs/masta_alert_replay \
+  --local-json-file data/igwn_notice_examples/MS181101ab-preliminary.json
 ```
 
-无需凭据或网络（不加high-profile筛选时）。`--allow-mock`允许模拟事件；默认忽略MS/TS及MDC。
+必须明确选择模式。 `replay` 读取指定的一份本地 JSON，允许模拟告警，读完退出，无需 Kafka 凭据。 `live` 持续订阅 Kafka，默认跳过模拟告警。在线演练时加 `--allow-kafka-mock`。
 本地相对路径以运行时所在目录为基准。
 
 ## 真实Kafka入口
 
 ```bash
-python scripts/watch_masta_gw.py --output-dir ./gw
+../../.venv/bin/python src/watch_masta_gw.py live --output-dir outputs/masta_live_alerts
 ```
 
 此前已验证真实broker保留的模拟消息接收；本次迁移验证仅使用离线回放和模拟图像。
@@ -32,7 +32,7 @@ python scripts/watch_masta_gw.py --output-dir ./gw
 旧告警不覆盖新版；撤回或缺天图时request不是ready。它不会被分析端作为新观测请求使用。
 只有相同天图像素但FITS元数据不同，当前仍视为不同输入，不做近似匹配。
 
-`--high-profile-only`保留：查询公开GraceDB标签，仅ready且有HIGH_PROFILE时允许交接；没有定时重查，晚加标签需回放。
+接收入口按 GCN 告警原样提取天图。FITS 结构和概率检查由读取天图的步骤调用 `read_skymap()`。在这里，`ready` 表示请求和天图已写到本地。
 O4统计与实时处理独立，保留在外层研究目录的 `talk/summarize_o4_high_profile.py`。
 
 完整等待、模拟望远镜信号及FITS分析步骤见 [操作说明](MASTA_PIPELINE.md)。真正的跨望远镜传输协议待合作方确认。

@@ -7,10 +7,12 @@ import unittest
 
 import numpy as np
 from astropy.io import fits
+from astropy.coordinates import SkyCoord
 from astropy.wcs import WCS
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
 from masta_images import find_fits, previous_night, select_references, prepare_pair
+from inspect_masta import inspect_image
 
 
 def header(utc, ra=120):
@@ -61,8 +63,33 @@ class ImageTests(unittest.TestCase):
         trigger = datetime(2026, 6, 28, 16, 0, 3, tzinfo=timezone.utc)
         self.assertEqual(select_references(fits.getheader(self.science), [path], trigger), [])
 
+    def test_missing_wcs_reference_does_not_hide_good_reference(self):
+        h = header('2026-06-28T16:00:00')
+        good = self.write('good.fits', h)
+        del h['CTYPE1'], h['CTYPE2']
+        raw = self.write('raw.fits', h)
+        rejected = []
+        selected = select_references(fits.getheader(self.science), [raw, good], self.trigger, rejected)
+        self.assertEqual(selected, [good])
+        self.assertEqual(rejected[0]['path'], str(raw.resolve()))
+
+    def test_point_coverage_uses_wcs_instead_of_nominal_pointing(self):
+        h = header('2026-06-29T18:00:00', ra=120)
+        h.update(RA=123.0, DEC=30.0, RADECSYS='ICRS')
+        path = self.write('offset.fits', h)
+        target = SkyCoord(123, 30, unit='deg')
+        row = inspect_image(path, target, pixels=False)
+        self.assertEqual(row['target_coverage'], 'outside')
+        self.assertGreater(row['nominal_offset_deg_assuming_degrees'], 2)
+        del h['CTYPE1'], h['CTYPE2']
+        raw = self.write('nominal_only.fits', h)
+        self.assertEqual(inspect_image(raw, target, pixels=False)['target_coverage'], 'unknown')
+
     def test_same_grid_reprojection_keeps_image_and_masks_outside(self):
-        science, reference, _, _ = prepare_pair(self.science, [self.science])
+        path = self.root/'tall.fits'
+        pixels = np.random.default_rng(4).normal(100, 2, (300, 200))
+        fits.writeto(path, pixels, header('2026-06-29T18:00:00'))
+        science, reference, _, _ = prepare_pair(path, [path])
         np.testing.assert_allclose(science[5:-5,5:-5], reference[5:-5,5:-5], atol=1e-9)
 
 

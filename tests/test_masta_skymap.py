@@ -8,7 +8,7 @@ import astropy_healpix as hp
 import numpy as np
 from astropy.io import fits
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from masta_skymap import read_skymap
 
 

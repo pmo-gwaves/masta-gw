@@ -10,9 +10,10 @@ from unittest.mock import patch
 
 import numpy as np
 from astropy.table import Table
+from astropy.io import fits
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'scripts'))
+sys.path.insert(0, str(ROOT/'src'))
 from analyze_masta import wait_for_images
 
 
@@ -31,7 +32,8 @@ class WorkflowTests(unittest.TestCase):
             with patch('analyze_masta.analyze') as analysis, patch('analyze_masta.time.sleep', side_effect=deliver) as sleep:
                 wait_for_images(root/'request.json', ready, root/'analysis')
             sleep.assert_called_once()
-            analysis.assert_called_once_with(root/'request.json', root/'science', root/'reference', root/'analysis', 11.25, 5)
+            analysis.assert_called_once_with(root/'request.json', root/'science', root/'reference',
+                                             root/'analysis', 11.25, 5, expected_request_id='one')
 
     def test_completed_request_is_not_analyzed_again(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -59,6 +61,8 @@ class WorkflowTests(unittest.TestCase):
             for row in summary['images']:
                 self.assertEqual(row['status'], 'analyzed')
                 self.assertEqual(len(row['references']), 2)
+                self.assertEqual(row['alignment_method'], 'median_star_shift')
+                self.assertGreaterEqual(row['alignment_stars'], 3)
                 self.assertAlmostEqual(row['scale'], 1.2, delta=.01)
                 rows = table[table['science'] == row['science']]
                 distance = np.hypot(rows['x']-truth['transient_x'], rows['y']-truth['transient_y'])
@@ -69,6 +73,24 @@ class WorkflowTests(unittest.TestCase):
                 self.assertAlmostEqual(peak['difference_flux']/truth['difference_flux_adu_per_second'], 1, delta=.02)
                 self.assertAlmostEqual(peak['ra_deg'], truth['ra_deg'], places=5)
                 self.assertTrue((Path(row['products'])/'comparison.png').exists())
+
+            # Replay a mixed delivery: a RAW without WCS must not end the batch.
+            science_dir = output/'delivery/science'
+            pixels, header = fits.getdata(science_dir/'science_0.fits', header=True)
+            del header['CTYPE1'], header['CTYPE2']
+            fits.writeto(science_dir/'a_raw.fits', pixels, header)
+            local_output = output/'local_fits'
+            local = subprocess.run([sys.executable, str(ROOT/'src/analyze_masta.py'),
+                                    '--science', str(science_dir), '--reference', str(output/'delivery/reference'),
+                                    '--trigger-utc', '2026-06-29T15:06:58Z', '--output-dir', str(local_output)],
+                                   capture_output=True, text=True, timeout=120,
+                                   env=dict(os.environ, MPLCONFIGDIR='/tmp/masta-matplotlib'))
+            self.assertEqual(local.returncode, 0, local.stdout+local.stderr)
+            review = json.loads((local_output/'summary.json').read_text())
+            self.assertEqual([row['status'] for row in review['images']],
+                             ['invalid_science_wcs', 'analyzed', 'analyzed'])
+            self.assertEqual((local_output/'candidates.csv').read_bytes(),
+                             (output/'analysis/candidates.csv').read_bytes())
 
 
 if __name__ == '__main__':

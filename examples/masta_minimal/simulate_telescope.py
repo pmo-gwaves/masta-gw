@@ -11,7 +11,7 @@ import astropy_healpix as hp
 from astropy.io import fits
 from astropy.wcs import WCS
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'src'))
 from masta_psf import trail
 from masta_skymap import read_skymap
 
