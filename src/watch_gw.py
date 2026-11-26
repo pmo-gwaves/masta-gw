@@ -71,52 +71,34 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
 
 
 def listen_live(output_dir, credentials_file, allow_mock):
-    from gcn_kafka import Consumer
+    from hop import Stream
+    from hop.auth import load_auth, select_matching_auth
 
-    credentials = json.loads(credentials_file.read_text())
-    client_id = credentials.get('client_id')
-    client_secret = credentials.get('client_secret')
-    if not client_id or not client_secret:
-        raise SystemExit(f'{credentials_file} must contain client_id and client_secret.')
-
-    consumer = Consumer(client_id=client_id,
-                        client_secret=client_secret,
-                        config={'group.id': 'masta-gw-handoff',
-                                'broker.address.family': 'v4',
-                                'auto.offset.reset': 'latest',
-                                'enable.auto.commit': False,
-                                'enable.auto.offset.store': False})
+    broker = 'kafka.scimma.org'
+    credentials = select_matching_auth(load_auth(credentials_file), broker)
+    group = f'{credentials.username}-masta-gw-handoff'
     try:
-        consumer.subscribe(['igwn.gwalert'])
-        print('Waiting for Kafka alerts on igwn.gwalert. Ctrl-C to stop.', flush=True)
-        while True:
-            message = consumer.poll(timeout=1)
-            if message is None:
-                continue
-
-            error = message.error()
-            if error:
-                raise RuntimeError(str(error))
-
-            parse_notice(message.value(), output_dir, allow_mock)
-            committed = consumer.commit(message=message, asynchronous=False)
-            for partition in committed:
-                if partition.error:
-                    raise RuntimeError(f'Kafka offset commit failed: {partition.error}')
+        with Stream(auth=credentials).open(f'kafka://{broker}/igwn.gwalert', 
+                                           'r',
+                                           group_id=group, 
+                                           ignoretest=not allow_mock) as consumer:
+            print('Waiting for SCiMMA alerts on igwn.gwalert. Ctrl-C to stop.', flush=True)
+            for message, metadata in consumer.read(metadata=True, autocommit=False):
+                # Avro sky maps are bytes. The shared parser reads Base64 JSON.
+                payload = json.dumps(message.content, default=lambda data: base64.b64encode(data).decode())
+                parse_notice(payload.encode(), output_dir, allow_mock)
+                consumer.mark_done(metadata, asynchronous=False)
     except KeyboardInterrupt:
         print('Stopped.', flush=True)
-    finally:
-        consumer.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest='mode', required=True)
 
-    live = modes.add_parser('live', help='Listen continuously to GCN Kafka.')
+    live = modes.add_parser('live', help='Listen continuously to SCiMMA Kafka.')
     live.add_argument('--output-dir', required=True, type=Path)
-    live.add_argument('--credentials', required=True, type=Path,
-                      help='Local JSON file with client_id and client_secret.')
+    live.add_argument('--credentials', type=Path, help='SCiMMA auth.toml (defaults to Hop configuration).')
     live.add_argument('--allow-kafka-mock', action='store_true', help='Accept simulated Kafka notices.')
 
     replay = modes.add_parser('replay', help='Read local notices and exit.')
