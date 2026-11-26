@@ -6,3 +6,4 @@ sep
 matplotlib
 requests
 hop-client>=0.13,<1
+six>=1.17  # Used by the BSON decoder in hop-client 0.13.

@@ -10,7 +10,7 @@ from astropy.time import Time
 from astropy.wcs import WCS
 from astropy.wcs.utils import skycoord_to_pixel
 from astropy.wcs.wcs import NoConvergence, WcsError
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import binary_dilation, map_coordinates
 
 
 def find_fits(path):
@@ -78,6 +78,9 @@ def select_references(science_header, reference_files, trigger, rejected=None):
                 continue
             if (header['TELESCOP'], header['FILTER']) != detector_filter:
                 continue
+            if any(key in header and key in science_header and header[key] != science_header[key]
+                   for key in ('SN', 'SSORMODE', 'BAND')):
+                continue
 
             reference_wcs = checked_wcs(header)
             # This is a coarse overlap check. Reprojection supplies the pixel mask.
@@ -92,37 +95,74 @@ def select_references(science_header, reference_files, trigger, rejected=None):
     return selected
 
 
-def read_image(path):
+def load_calibration(paths):
+    bias_path, dark_path, flat_path = paths
+    bias, bias_header = fits.getdata(bias_path, header=True)
+    dark, dark_header = fits.getdata(dark_path, header=True)
+    flat, flat_header = fits.getdata(flat_path, header=True)
+    dark_exposure = float(dark_header['EXPTIME'])
+    if not np.isfinite(dark_exposure) or dark_exposure <= 0:
+        raise ValueError('Master dark must have a positive EXPTIME.')
+    return (bias.astype(np.float32), dark.astype(np.float32) / dark_exposure,
+            flat.astype(np.float32), (bias_header, dark_header, flat_header))
+
+
+def read_image(path, calibration=None):
     data, header = fits.getdata(path, header=True)
     wcs = checked_wcs(header)
     exposure = float(header['EXPTIME'])
     if not np.isfinite(exposure) or exposure <= 0:
         raise ValueError('EXPTIME must be finite and positive.')
 
-    image = np.ascontiguousarray(data, dtype=np.float64)
-    valid = np.isfinite(image) & (image < float(header.get('SATURATE', 65000)))
-    if not np.any(valid):
+    image = np.array(data, dtype=np.float32, order='C')
+    bad = ~np.isfinite(image) | (image >= float(header.get('SATURATE', 65000)))
+    if calibration is not None:
+        bias, dark_rate, flat, master_headers = calibration
+        if any(frame.shape != image.shape for frame in (bias, dark_rate, flat)):
+            raise ValueError(f'Calibration dimensions do not match {path}.')
+        for master in master_headers:
+            if any(key in header and key in master and header[key] != master[key]
+                   for key in ('SN', 'SSORMODE')):
+                raise ValueError(f'Calibration camera or readout mode does not match {path}.')
+        if 'BAND' in header and header['BAND'] != master_headers[2].get('BAND', header['BAND']):
+            raise ValueError(f'Flat band does not match {path}.')
+
+        bad |= ~np.isfinite(flat) | (flat <= 0)
+        image -= bias + exposure * dark_rate
+        np.divide(image, flat, out=image, where=~bad)
+        bad |= ~np.isfinite(image)
+
+    if bad.all():
         raise ValueError(f'No usable pixels: {path}')
-    if not np.all(valid):
-        image[~valid] = np.nanmedian(image[valid])
-    image -= sep.Background(image, mask=~valid, bw=64, bh=64).back()
+    image[bad] = 0
+
+    # Mask sources when fitting the sky. Keep their pixels in the science image.
+    rough_sky = sep.Background(image, mask=bad, bw=128, bh=128)
+    _, segments = sep.extract(image - rough_sky.back(), 1.5, err=rough_sky.globalrms,
+                              mask=bad, minarea=5, segmentation_map=True)
+    sky_mask = bad | binary_dilation(segments > 0, iterations=2)
+    sky = sep.Background(image, mask=sky_mask, bw=128, bh=128)
+    image -= sky.back()
     image /= exposure
-    image[~valid] = np.nan
-    return image, header, wcs
+    image[bad] = np.nan
+    return image, header, wcs, (sky.globalrms / exposure) ** 2
 
 
-def prepare_pair(science_path, reference_paths):
-    science, header, wcs = read_image(science_path)
+def prepare_pair(science_path, reference_paths, calibration=None):
+    science, header, wcs, _ = read_image(science_path, calibration)
     reference_sum = np.zeros_like(science)
-    count = np.zeros(science.shape, dtype=np.int32)
+    weight_sum = np.zeros_like(science)
     ny, nx = science.shape
     science_area = abs(np.linalg.det(wcs.pixel_scale_matrix))
 
     for path in reference_paths:
-        reference, _, reference_wcs = read_image(path)
+        reference, _, reference_wcs, sky_variance = read_image(path, calibration)
         valid = np.isfinite(reference).astype(np.float32)
         np.nan_to_num(reference, copy=False)
         area_ratio = science_area / abs(np.linalg.det(reference_wcs.pixel_scale_matrix))
+        if not np.isfinite(sky_variance) or sky_variance <= 0:
+            raise ValueError(f'No positive sky variance in {path}.')
+        inverse_variance = 1 / (sky_variance * area_ratio**2)
 
         # Reproject a strip at a time to bound the WCS work arrays on full frames.
         for start in range(0, ny, 256):
@@ -138,12 +178,13 @@ def prepare_pair(science_path, reference_paths):
                         pixels[indices] = -1
                 ref_x, ref_y = pixels.T.reshape(2, *xx.shape)
             sampled = map_coordinates(reference, [ref_y, ref_x], order=1)
-            weight = map_coordinates(valid, [ref_y, ref_x], order=1)
-            covered = weight > .999
-            reference_sum[rows] += sampled * area_ratio * covered
-            count[rows] += covered
+            covered = map_coordinates(valid, [ref_y, ref_x], order=1) > .999
+            weights = inverse_variance * covered
+            reference_sum[rows] += sampled * area_ratio * weights
+            weight_sum[rows] += weights
 
-    covered = count > 0
-    np.divide(reference_sum, count, out=reference_sum, where=covered)
+    covered = weight_sum > 0
+    np.divide(reference_sum, weight_sum, out=reference_sum, where=covered)
+    variance = np.divide(1, weight_sum, out=np.full_like(weight_sum, np.nan), where=covered)
     reference_sum[~covered] = science[~covered] = np.nan
-    return science, reference_sum, header, wcs
+    return science, reference_sum, header, wcs, variance

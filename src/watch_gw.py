@@ -24,6 +24,7 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
     kafka_notice_path = event_dir/'kafka_notice.json'
     request_path = event_dir/'request.json'
     skymap_path = event_dir/'skymap.fits'
+    png_path = event_dir/'skymap.png'
 
     # Compare alert times only if a previous notice was saved.
     if kafka_notice_path.exists():
@@ -39,6 +40,7 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
                    status='awaiting_skymap',
                    skymap_file=None)
     skymap_bytes = None
+    draw_skymap = False
     encoded_skymap = event.get('skymap')
     if notice['alert_type'] == 'RETRACTION':
         request['status'] = 'retracted'
@@ -48,6 +50,13 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
 
         skymap_bytes = base64.b64decode(encoded_skymap)
         skymap_sha256 = hashlib.sha256(skymap_bytes).hexdigest()
+
+        if png_path.exists() and request_path.exists():
+            previous_request = json.loads(request_path.read_bytes())
+            draw_skymap = previous_request.get('skymap_sha256') != skymap_sha256
+        else:
+            draw_skymap = True
+
         request_key = f'{superevent_id}{trigger_utc}{skymap_sha256}{simulated}'
         request_id = hashlib.sha256(request_key.encode()).hexdigest()
         request.update(trigger_utc=trigger_utc,
@@ -57,9 +66,17 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
                        request_id=request_id)
 
     event_dir.mkdir(parents=True, exist_ok=True)
-    kafka_notice_path.write_bytes(notice_json_bytes)
     if skymap_bytes is not None:
-        skymap_path.write_bytes(skymap_bytes)
+        temp_skymap_path = event_dir/'skymap.fits.tmp'
+        temp_skymap_path.write_bytes(skymap_bytes)
+
+        if draw_skymap:
+            from masta_skymap import save_skymap_png
+            save_skymap_png(temp_skymap_path, png_path, superevent_id)
+
+        temp_skymap_path.replace(skymap_path)
+
+    kafka_notice_path.write_bytes(notice_json_bytes)
 
     # Publish the complete request after writing the notice and sky map.
     temp_request_path = request_path.with_suffix('.tmp')

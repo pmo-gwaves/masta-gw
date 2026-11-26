@@ -14,12 +14,12 @@ import numpy as np
 from astropy.io import fits
 from astropy.wcs.wcs import NoConvergence, WcsError
 
-from masta_images import exposure_times, find_fits, prepare_pair, select_references
+from masta_images import exposure_times, find_fits, load_calibration, prepare_pair, select_references
 from subtract_masta import analyze_pair
 
 
 def analyze(request_path, science_dir, reference_dir, output, trail_length=11.25, threshold=5,
-            *, trigger_utc=None, expected_request_id=None):
+            *, trigger_utc=None, expected_request_id=None, calibration_paths=None):
     """Run the same analysis for either local files or a telescope delivery."""
     request = {}
     if request_path is not None:
@@ -42,6 +42,7 @@ def analyze(request_path, science_dir, reference_dir, output, trail_length=11.25
     reference_files = find_fits(reference_dir)
     if not science_files:
         raise ValueError(f'No science FITS found at {science_dir}')
+    calibration = load_calibration(calibration_paths) if calibration_paths else None
     output.mkdir(parents=True, exist_ok=False)
     if request:
         (output/'request.json').write_text(json.dumps(request, indent=2)+'\n')
@@ -75,7 +76,7 @@ def analyze(request_path, science_dir, reference_dir, output, trail_length=11.25
                 continue
 
             failed_step = 'analysis_failed'
-            science, reference, _, wcs = prepare_pair(path, references)
+            science, reference, _, wcs, reference_variance = prepare_pair(path, references, calibration)
             products, peaks, diagnostics = analyze_pair(science, reference, wcs, trail_length, threshold)
         except (OSError, KeyError, TypeError, ValueError, NoConvergence, WcsError) as exc:
             row.update(status=failed_step, reason=str(exc))
@@ -86,6 +87,13 @@ def analyze(request_path, science_dir, reference_dir, output, trail_length=11.25
         folder = output/f'{index:04d}_{path.stem}'
         folder.mkdir()
         product_header = wcs.to_header(relax=True)
+        product_header['BUNIT'] = 'ADU/s'
+        variance_header = product_header.copy()
+        variance_header['BUNIT'] = 'ADU2/s2'
+        fits.HDUList([fits.PrimaryHDU(reference, product_header),
+                      fits.ImageHDU(reference_variance, variance_header, name='VAR')]).writeto(
+            folder/'reference_stack.fits')
+
         for name, image in products.items():
             product_header['BUNIT'] = '1' if name in ['snr', 'search_mask'] else 'ADU/s'
             fits.writeto(folder/f'{name}.fits', image, product_header)
@@ -94,7 +102,7 @@ def analyze(request_path, science_dir, reference_dir, output, trail_length=11.25
         plot_result(products, peaks, folder)
         row.update(status='analyzed', products=str(folder.resolve()), **diagnostics)
         print(f'{path.name}: {len(references)} reference images, {len(peaks)} residual candidates.', flush=True)
-        del science, reference, products  # Release full-frame arrays before the next exposure.
+        del science, reference, reference_variance, products  # Release full-frame arrays before the next exposure.
 
     columns = ['sign', 'x', 'y', 'ra_deg', 'dec_deg', 'snr', 'difference_flux', 'science']
     with (output/'candidates.csv').open('w', newline='') as stream:
@@ -130,7 +138,7 @@ def plot_result(products, candidates, output):
     plt.close(fig)
 
 
-def wait_for_images(request_path, ready_file, output, trail_length=11.25, threshold=5):
+def wait_for_images(request_path, ready_file, output, trail_length=11.25, threshold=5, *, calibration_paths=None):
     request = json.loads(request_path.read_text())
     if request['status'] != 'ready':
         raise ValueError('The GW request is not active with a sky map.')
@@ -153,7 +161,7 @@ def wait_for_images(request_path, ready_file, output, trail_length=11.25, thresh
     science_dir = ready_file.parent/delivery['science_dir']
     reference_dir = ready_file.parent/delivery['reference_dir']
     return analyze(request_path, science_dir, reference_dir, output, trail_length, threshold,
-                   expected_request_id=request_id)
+                   expected_request_id=request_id, calibration_paths=calibration_paths)
 
 
 if __name__ == '__main__':
@@ -165,6 +173,8 @@ if __name__ == '__main__':
     parser.add_argument('--trigger-utc', help='ISO trigger time with UTC offset for local analysis.')
     parser.add_argument('--request', type=Path, help='GW request JSON used with --ready-file.')
     parser.add_argument('--output-dir', required=True, type=Path)
+    parser.add_argument('--calibration', nargs=3, type=Path, metavar=('BIAS', 'DARK', 'FLAT'),
+                        help='Master bias, dark and normalized flat for raw inputs.')
     parser.add_argument('--trail-length', type=float, default=11.25, help='Approximate vertical drift length in image pixels.')
     parser.add_argument('--threshold', type=float, default=5, help='Local empirical SNR threshold.')
     args = parser.parse_args()
@@ -173,8 +183,9 @@ if __name__ == '__main__':
         if args.request or not (args.reference and args.trigger_utc):
             parser.error('Local analysis requires --science, --reference and --trigger-utc.')
         analyze(None, args.science, args.reference, args.output_dir, args.trail_length, args.threshold,
-                trigger_utc=args.trigger_utc)
+                trigger_utc=args.trigger_utc, calibration_paths=args.calibration)
     else:
         if not args.request or args.reference or args.trigger_utc:
             parser.error('GW delivery analysis requires --request and --ready-file.')
-        wait_for_images(args.request, args.ready_file, args.output_dir, args.trail_length, args.threshold)
+        wait_for_images(args.request, args.ready_file, args.output_dir, args.trail_length, args.threshold,
+                        calibration_paths=args.calibration)

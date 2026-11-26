@@ -69,3 +69,41 @@ def read_skymap(path):
         raise ValueError('Duplicate or overlapping HEALPix cells.')
     return dict(level=level[order], pixel=pixel[order], mass=mass[order],
                 left=left, right=left+width, metadata=metadata)
+
+
+def save_skymap_png(skymap_path, png_path, event_id):
+    """Project HEALPix probability density onto an all-sky Mollweide map."""
+    from matplotlib.colors import LogNorm
+    from matplotlib.figure import Figure
+
+    sky = read_skymap(skymap_path)
+    level = sky['level']
+    area = 4*np.pi / (12 * 4.**level)
+    density = sky['mass'] / area
+
+    # Sample the native cells on a grid with RA increasing to the left.
+    lon_edges = np.linspace(-np.pi, np.pi, 1201)
+    dec_edges = np.linspace(-np.pi/2, np.pi/2, 601)
+    lon = (lon_edges[:-1]+lon_edges[1:])/2
+    dec = (dec_edges[:-1]+dec_edges[1:])/2
+    grid = hp.HEALPix(nside=2**int(level.max()), order='nested')
+    pixel = grid.lonlat_to_healpix((np.pi-lon[None, :])*u.rad, dec[:, None]*u.rad)
+    cell = np.searchsorted(sky['left'], pixel, side='right') - 1
+    covered = (cell >= 0) & (pixel < sky['right'][cell])
+    image = np.zeros(pixel.shape)
+    image[covered] = density[cell[covered]]
+
+    fig = Figure(figsize=(9, 5), layout='constrained')
+    ax = fig.add_subplot(projection='mollweide')
+    peak = density.max()
+    mesh = ax.pcolormesh(lon_edges, dec_edges, image, cmap='magma', norm=LogNorm(peak/1000, peak))
+    ax.set_title(f'{event_id} · GW sky localization')
+    ax.set_xticks(np.deg2rad(np.arange(-150, 151, 30)),
+                  [f'{ra}°' for ra in range(330, 0, -30)])
+    ax.tick_params(axis='x', colors='white')
+    ax.set_xlabel('Right ascension / Declination (ICRS)')
+    ax.grid(color='white', alpha=0.3)
+    fig.colorbar(mesh, ax=ax, shrink=0.65, label='Probability density (sr⁻¹)')
+    temp_png_path = png_path.with_suffix('.png.tmp')
+    fig.savefig(temp_png_path, format='png', dpi=150)
+    temp_png_path.replace(png_path)
