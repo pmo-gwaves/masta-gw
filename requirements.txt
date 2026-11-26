@@ -5,4 +5,4 @@ astropy-healpix
 sep
 matplotlib
 requests
-gcn-kafka>=0.3,<1
+hop-client>=0.13,<1
