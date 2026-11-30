@@ -1,22 +1,19 @@
 # MASTA 光学后随 pipeline
 
-在 `src/masta-gw/` 目录激活环境，安装依赖和 `masta_watch_gw` 命令。
+## 安装
 
 ```bash
-. ../../.venv/bin/activate
-python -m pip install -r requirements.txt -e .
+pip install .
 ```
-
-开发时直接运行 `./bin/masta_watch_gw`，保存后即可运行新版。想直接输入 `masta_watch_gw` 时，可在当前终端执行 `export PATH="$PWD/bin:$PATH"`。
 
 ## 接收GW trigger
 
 ```bash
-./bin/masta_watch_gw replay \
+masta_watch_gw replay \
   --local-json-file data/igwn_notice_examples/MS181101ab-preliminary.json \
   --output-dir outputs/masta_alert_replay
 
-./bin/masta_watch_gw live --output-dir outputs/masta_live_alerts
+masta_watch_gw live --output-dir outputs/masta_live_alerts
 ```
 
 `replay` 读本地告警，`live` 持续接收 SCiMMA 告警，凭据配置见[实时接入](docs/MASTA_GW_REALTIME.md)。

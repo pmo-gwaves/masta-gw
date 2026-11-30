@@ -5,6 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "masta-gw"
 version = "0.1.0"
+dependencies = [
+    "astropy",
+    "astropy-healpix",
+    "hop-client>=0.13,<1",
+    "matplotlib",
+    "numpy",
+    "six>=1.17",
+]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

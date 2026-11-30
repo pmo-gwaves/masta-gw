@@ -18,11 +18,11 @@ masta_watch_gw replay --output-dir outputs/masta_alert_replay \
 
 ## SCiMMA 实时入口
 
-从 [SCiMMA](https://my.hop.scimma.org/) 下载 SCRAM 凭据 CSV。下面的依赖足够运行告警接收和天图预览。凭据导入一次。
+从 [SCiMMA](https://my.hop.scimma.org/) 下载 SCRAM 凭据 CSV。安装命令后导入一次凭据。
 
 ```bash
 . ../../.venv/bin/activate
-python -m pip install -e . 'hop-client>=0.13,<1' 'six>=1.17' numpy astropy astropy-healpix matplotlib
+pip install .
 hop auth add /path/to/scimma-credential.csv
 masta_watch_gw live \
   --output-dir outputs/masta_live_alerts --allow-kafka-mock
