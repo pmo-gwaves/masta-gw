@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "masta-gw"
+version = "0.1.0"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = ["masta_skymap"]
+script-files = ["bin/masta_watch_gw"]

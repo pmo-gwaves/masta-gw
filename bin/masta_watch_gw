@@ -1,11 +1,16 @@
+#!/usr/bin/env python3
 """Receive GW alerts and write telescope requests."""
 import argparse
 import base64
 import hashlib
 import json
+import logging
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+import masta_skymap
 
 
 def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
@@ -71,8 +76,7 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
         temp_skymap_path.write_bytes(skymap_bytes)
 
         if draw_skymap:
-            from masta_skymap import save_skymap_png
-            save_skymap_png(temp_skymap_path, png_path, superevent_id)
+            masta_skymap.save_skymap_png(temp_skymap_path, png_path, superevent_id)
 
         temp_skymap_path.replace(skymap_path)
 
@@ -83,7 +87,7 @@ def parse_notice(notice_json_bytes, output_dir, allow_mock=False):
     temp_request_path.write_text(json.dumps(request, indent=2) + '\n', encoding='utf-8')
     temp_request_path.replace(request_path)
 
-    print(f'{superevent_id}: {request["status"]} -> {request_path}', flush=True)
+    logging.getLogger(__name__).info('%s: %s -> %s', superevent_id, request['status'], request_path)
     return request_path
 
 
@@ -95,9 +99,9 @@ def listen_live(output_dir, credentials_file, allow_mock):
     credentials = select_matching_auth(load_auth(credentials_file), broker)
     group = f'{credentials.username}-masta-gw-handoff'
     try:
-        with Stream(auth=credentials).open(f'kafka://{broker}/igwn.gwalert', 
+        with Stream(auth=credentials).open(f'kafka://{broker}/igwn.gwalert',
                                            'r',
-                                           group_id=group, 
+                                           group_id=group,
                                            ignoretest=not allow_mock) as consumer:
             print('Waiting for SCiMMA alerts on igwn.gwalert. Ctrl-C to stop.', flush=True)
             for message, metadata in consumer.read(metadata=True, autocommit=False):
@@ -129,4 +133,7 @@ def main():
         parse_notice(args.local_json_file.read_bytes(), args.output_dir, allow_mock=True)
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
+                        format='%(asctime)s %(levelname)s %(message)s',
+                        datefmt='%Y-%m-%d %H:%M:%S %z')
     main()
